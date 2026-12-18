@@ -1,13 +1,13 @@
 # openwrt-ota
 
-用于 YkingWrt 的 LuCI 在线固件升级插件，从 `1823774778/YkingWrt` 的 GitHub 最新正式版 Release 获取固件。
+用于 KangWrt 的 LuCI 在线固件升级插件，从 `1823774778/KangWrt` 的 GitHub Release 列表挑选适配本机的最新正式版固件。
 
 ## 安装
 
-安装包：`luci-app-ykingwrt-ota-1.2.4-r1.apk`（OpenWrt APK v3，noarch）。将安装包上传到路由器 `/tmp`，通过 SSH 执行：
+安装包：`luci-app-ykingwrt-ota-1.3.0-r1.apk`（OpenWrt APK v3，noarch）。将安装包上传到路由器 `/tmp`，通过 SSH 执行：
 
 ```sh
-apk add --allow-untrusted /tmp/luci-app-ykingwrt-ota-1.2.4-r1.apk
+apk add --allow-untrusted /tmp/luci-app-ykingwrt-ota-1.3.0-r1.apk
 ```
 
 随后退出并重新登录 LuCI，在 **系统 → 在线更新** 中使用。依赖由 APK 自动处理：`luci-base`、`rpcd-mod-file`、`curl`、`ca-bundle`、`jshn`。设备须能通过 HTTPS 访问 GitHub API 和 Release 下载地址。
@@ -25,19 +25,19 @@ rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/*
 
 - 京东云雅典娜 RE-CS-02：`jdcloud,re-cs-02`。
 - 京东云亚瑟 RE-SS-01：`jdcloud,re-ss-01`。
-- 平台：`qualcommax/ipq60xx`，使用现代 JavaScript LuCI 和 APK 的 YkingWrt。
-- 基准：`1823774778/YkingWrt` 的 ImmortalWrt `owrt` 构建环境，APK 工具版本 3.0.5。
+- 平台：`qualcommax/ipq60xx`，使用现代 JavaScript LuCI 和 APK 的 KangWrt。
+- 基准：`1823774778/KangWrt` 的 Qualcomm 构建（`KangWrt-Qualcomm-*` Release），APK 工具版本 3.0.5。
 
 本安装包没有原生二进制，不依赖这两款设备之间的 CPU 差别；未适配旧版 Lua LuCI、opkg/IPK 系统、x86 和 Rockchip 固件。
 
 ## 更新流程
 
-1. **进入页面自动检查**：读取 `/repos/1823774778/YkingWrt/releases/latest`；已有后台任务时跟随进度。
-2. **比较构建日期时间**：依次尝试系统 `release.description`、`/etc/openwrt_release`、LuCI 版本、系统概览页面中固件自带的构建标签，以及 `/etc/*build-time` 等构建时间文件；与 Release 标签中的北京时间精确比较到秒。相同或本机更新时提示“当前为最新版本”，只有远端更新时才允许下载。所有来源都缺少完整构建时间时提示“无法判断版本”，不使用源码 revision、系统当前时间或发布时间代替。
-3. **匹配设备**：只选择本机对应的 `*qualcommax-ipq60xx-<profile>-squashfs-sysupgrade*.bin`，不使用 `factory.bin`。缺少或匹配到多个固件时停止。
-4. **下载并校验**：后台下载到 `/tmp/ykingwrt-ota`，核对文件大小、GitHub 附件 SHA256（缺失时读取同一 Release 的 `sha256sums`）和系统设备兼容性。已有相同大小、SHA256 的完整缓存时直接重新校验复用，不再下载；并发请求也不会发起第二次下载。
+1. **进入页面自动检查**：读取 `/repos/1823774778/KangWrt/releases?per_page=10` 的发布列表（KangWrt 按平台分开发布，`/releases/latest` 只对应 IPQ807X，不能用于 ipq60xx）；已有后台任务时跟随进度。
+2. **选型**：按从新到旧遍历第一页 10 个 Release，跳过 draft 和 prerelease，只选择“恰好一个”匹配本机 profile 的 `*qualcommax-ipq60xx-<profile>-squashfs-sysupgrade*.bin`，不使用 `factory.bin`；同一 Release 匹配到多个或整个列表没有匹配时停止。
+3. **比较构建日期时间**：依次尝试系统 `release.description`、`/etc/openwrt_release`、LuCI 版本、系统概览页面中固件自带的构建标签，以及 `/etc/*build-time` 等构建时间文件；与 Release 标签中的北京时间精确比较到秒。Release 时间戳是发布时刻，固件内标签是编译前时刻，两者相差整段编译时长，因此：本机时间不早于发布时刻 → 当前为最新；本机构建晚于列表中更早的匹配 Release → 当前为最新；发布与本机的差值不超过 24 小时 → 暂不提示；其余才提示新版本。所有来源都缺少完整构建时间时提示“无法判断版本”，不使用源码 revision、系统当前时间或发布时间代替。
+4. **下载并校验**：后台下载到 `/tmp/ykingwrt-ota`，核对文件大小、GitHub API 返回的附件 `digest`（缺失时回退到同一 Release 的 `sha256sums`）和系统设备兼容性。已有相同大小、SHA256 的完整缓存时直接重新校验复用，不再下载；并发请求也不会发起第二次下载。
 5. **安装更新**：二次确认并选择是否保留配置；刷写前重新核对版本和 SHA256，再运行原生 `sysupgrade --test`，通过后调用 `sysupgrade`。不提供强制刷写选项。
-6. **重连**：等待设备重启；不保留配置时默认尝试 `10.10.10.1` 和 `ykingwrt.lan`。
+6. **重连**：等待设备重启；不保留配置时默认尝试 `192.168.10.1` 和 `kangwrt.lan`。
 
 页面直接采用 LuCI 原生布局：`cbi-map` 标题与描述、`cbi-section` 分区、`cbi-value` 标签/值行和原生 `cbi-progressbar` 进度条，卡片外观、间距、边框和标题样式全部由固件当前主题决定；按钮使用原生 `.btn`、`.cbi-button-*`。仅状态徽标使用主题中立的半透明配色，强调色优先读取主题提供的通用变量（Bootstrap 的 `--primary-color-*`、Argon 的 `--primary`、Vantage 的 `--v-accent-fill` 等），缺少时回退到中性默认色。浅色、深色及不同配色主题都可直接跟随，无需针对单一主题适配。
 
@@ -75,6 +75,6 @@ python3 scripts/build-apk.py --apk /path/to/apk
 
 如需以后预装到固件，可将插件目录复制到 OpenWrt 源码的 `package/`，选择 `CONFIG_PACKAGE_luci-app-ykingwrt-ota=y` 后按固件正常流程编译。
 
-1.2.4 的页面采用 LuCI 原生布局（`cbi-map`、`cbi-section`、`cbi-value`、`cbi-progressbar`），配色取主题通用变量并在缺失时回退到中性色，因此会跟随固件当前主题（Bootstrap、Material、Argon、Vantage 等）自动变化，浅色与深色模式无需单独适配。已在加载真实 Bootstrap、Material、Argon 主题样式的隔离页面中验证分区卡片、标签对齐、原生进度条和状态徽标布局，以及自动检查、同版本置灰、安装确认、无法判断版本和只读权限。后端新增可选的下载代理前缀（默认 `https://ghfast.top/`，留空则直连；仅用于固件和校验文件下载），其余后端逻辑与 1.1.0 相同，仅版本号和 User-Agent 变化，沿用此前真实 BusyBox ash + OpenWrt jshn 的 41 项隔离检查（含切页缓存复用，浏览器实测固件下载请求仍为 1 次）。没有为本次修改自动构建 APK，需按上述步骤手动运行工作流。
+1.3.0 的页面沿用 LuCI 原生布局（`cbi-map`、`cbi-section`、`cbi-value`、`cbi-progressbar`），配色取主题通用变量并在缺失时回退到中性色，因此会跟随固件当前主题（Bootstrap、Material、Argon、Vantage 等）自动变化，浅色与深色模式无需单独适配。本次主要改动是把更新源从 YkingWrt 换成 KangWrt：改为读取 Release 列表并按本机 profile 选型（KangWrt 按平台拆 Release），SHA256 取自 API 的附件 `digest`，版本比较增加“上一版基线 + 24 小时窗口”两级规则以适配发布时刻与编译时刻不同源。已用录制的 KangWrt Release API 响应做隔离模拟，覆盖两个机型的选型与摘要、9 组版本比较、5 条异常路径（限流错误对象、截断 JSON、无匹配、同版多固件、跳过 draft）以及概览页时间戳抓取。没有为本次修改自动构建 APK，需按上述步骤手动运行工作流。
 
 此前版本还完成了 APK 完整性、解包一致性、隔离根安装/卸载及安装脚本执行检查。真实固件的软件包清单包含全部依赖。GitHub 匿名 API 配额耗尽时会报告网络/API 限流错误。没有连接实体路由器执行刷机，设备上的实际安装、闪存写入和重启仍需实机验证。

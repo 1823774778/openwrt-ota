@@ -1,6 +1,6 @@
 {
   "luci-app-ykingwrt-ota": {
-    "description": "YkingWrt release-based firmware updates",
+    "description": "KangWrt release-based firmware updates",
     "read": {
       "ubus": {
         "file": ["exec"]

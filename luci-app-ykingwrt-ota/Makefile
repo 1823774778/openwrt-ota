@@ -1,11 +1,11 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-ykingwrt-ota
-PKG_VERSION:=1.2.4
+PKG_VERSION:=1.3.0
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 
-LUCI_TITLE:=YkingWrt GitHub Release OTA updater
+LUCI_TITLE:=KangWrt GitHub Release OTA updater
 LUCI_DEPENDS:=+luci-base +rpcd-mod-file +curl +ca-bundle +jshn
 LUCI_PKGARCH:=all
 

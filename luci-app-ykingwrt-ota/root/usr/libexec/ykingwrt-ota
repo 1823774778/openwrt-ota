@@ -4,7 +4,7 @@
 umask 077
 export LC_ALL=C
 
-REPOSITORY=1823774778/YkingWrt
+REPOSITORY=1823774778/KangWrt
 WORK=/tmp/ykingwrt-ota
 STATE=$WORK/state.json
 RELEASE=$WORK/release.json
@@ -15,9 +15,16 @@ SELF=/usr/libexec/ykingwrt-ota
 JSHN=/usr/share/libubox/jshn.sh
 OWN_LOCK=0
 PROXY_PREFIX='https://ghfast.top/'
+# KangWrt publishes one GitHub Release per platform, so /releases/latest is not
+# reliable. Read the release list instead and pick the first (newest) one that
+# ships an asset for this board.
+RELEASE_PAGE_SIZE=10
+RELEASE_LIST=$WORK/releases.json
+RELEASE_LIST_BODY=$WORK/releases-body.json
+RELEASE_WINDOW=86400
 BOARD='' MODEL='' TARGET='' NAME='' NOTES='' PUBLISHED=''
 DISTRIBUTION='' VERSION='' REVISION='' DESCRIPTION=''
-CURRENT_BUILD_TIME='' LATEST_BUILD_TIME='' VERSION_STATUS=unknown
+CURRENT_BUILD_TIME='' LATEST_BUILD_TIME='' PREVIOUS_BUILD_TIME='' VERSION_STATUS=unknown
 
 [ -r "$JSHN" ] || { printf '%s\n' '{"error":"缺少 jshn，请安装 jshn 软件包。"}'; exit 1; }
 # shellcheck source=/dev/null
@@ -87,6 +94,11 @@ build_time() {
 				printf "%s-%s-%s %s:%s:%s\n", substr(value, 1, 4), substr(value, 6, 2), substr(value, 9, 2), substr(value, 12, 2), substr(value, 15, 2), substr(value, 18, 2)
 				exit
 			}
+			if (match(line, /20[0-9][0-9][-:\/][0-9][0-9][-:\/][0-9][0-9][ Tt_-][0-9][0-9][-:.][0-9][0-9][-:.][0-9][0-9]/)) {
+				value = substr(line, RSTART, 19)
+				printf "%s-%s-%s %s:%s:%s\n", substr(value, 1, 4), substr(value, 6, 2), substr(value, 9, 2), substr(value, 12, 2), substr(value, 15, 2), substr(value, 18, 2)
+				exit
+			}
 			if (match(line, /[0-9][0-9]:[0-9][0-9]:[0-9][0-9]-[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
 				value = substr(line, RSTART, 17)
 				printf "20%s-%s-%s %s:%s:%s\n", substr(value, 1, 2), substr(value, 4, 2), substr(value, 7, 2), substr(value, 10, 2), substr(value, 13, 2), substr(value, 16, 2)
@@ -94,7 +106,10 @@ build_time() {
 			}
 		}')
 	[ -n "$parsed" ] || return 1
-	normalized=$(date -u -d "$parsed" '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || return 1
+	# Both timestamps are compared format-wise, but the local string must stay
+	# valid in the current timezone: parse and reformat without -u so the
+	# round-trip check holds on any TZ (builds record local time).
+	normalized=$(date -d "$parsed" '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || return 1
 	[ "$normalized" = "$parsed" ] || return 1
 	printf '%s\n' "$parsed"
 }
@@ -146,7 +161,9 @@ read_board() {
 	if [ -z "$CURRENT_BUILD_TIME" ]; then
 		for overview_file in /www/luci-static/resources/view/status/include/10_system.js /usr/lib/lua/luci/view/status/include/10_system.htm; do
 			[ -r "$overview_file" ] || continue
-			stamp=$(grep -Eo '[0-9]+-[0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]' "$overview_file" | head -n 1)
+			# YkingWrt stamps the overview page as 2025.11.28-13.39.21 and
+			# KangWrt as KangWrt_2026-12-18_18:34:07, so accept both.
+			stamp=$(grep -Eo '[0-9]+[._-][0-9][0-9][._-][0-9][0-9][ Tt_-][0-9][0-9][:._-][0-9][0-9][:._-][0-9][0-9]' "$overview_file" | head -n 1)
 			[ -n "$stamp" ] || continue
 			CURRENT_BUILD_TIME=$(build_time "$stamp")
 			[ -n "$CURRENT_BUILD_TIME" ] || continue
@@ -183,14 +200,44 @@ load_board() {
 }
 
 compare_versions() {
+	local CURRENT_EPOCH LATEST_EPOCH PREVIOUS_EPOCH
 	VERSION_STATUS=unknown
-	if [ -n "$CURRENT_BUILD_TIME" ] && [ -n "$LATEST_BUILD_TIME" ]; then
-		if [ "$LATEST_BUILD_TIME" = "$CURRENT_BUILD_TIME" ] || [ "$LATEST_BUILD_TIME" \< "$CURRENT_BUILD_TIME" ]; then
-			VERSION_STATUS=current
-		else
-			VERSION_STATUS=update
-		fi
+	[ -n "$CURRENT_BUILD_TIME" ] && [ -n "$LATEST_BUILD_TIME" ] || return 0
+	CURRENT_EPOCH=$(date -d "$CURRENT_BUILD_TIME" +%s 2>/dev/null)
+	LATEST_EPOCH=$(date -d "$LATEST_BUILD_TIME" +%s 2>/dev/null)
+	case "$CURRENT_EPOCH" in ''|*[!0-9]*) return 0 ;; esac
+	case "$LATEST_EPOCH" in ''|*[!0-9]*) return 0 ;; esac
+	# The local build time and the release time are not the same clock: the
+	# release tag is stamped when the build had already finished, while the
+	# firmware records the time right before compiling. A plain "newer stamp
+	# wins" test would therefore report an update forever.
+	if [ "$CURRENT_EPOCH" -ge "$LATEST_EPOCH" ]; then
+		VERSION_STATUS=current
+		return 0
 	fi
+	# Any build that is newer than the previous matching release already
+	# contains everything the newest one ships for this board.
+	PREVIOUS_EPOCH=$(date -d "$PREVIOUS_BUILD_TIME" +%s 2>/dev/null)
+	case "$PREVIOUS_EPOCH" in
+		''|*[!0-9]*)
+			# Only one matching release exists, so there is no hard boundary.
+			# Accept local builds from the same release window instead of
+			# offering the very same firmware again right after flashing.
+			if [ "$LATEST_EPOCH" -le "$((CURRENT_EPOCH + RELEASE_WINDOW))" ]; then
+				VERSION_STATUS=current
+				return 0
+			fi
+			;;
+		*)
+			# A second matching release is a hard boundary: anything built at
+			# or before it is definitely behind the newest release.
+			if [ "$CURRENT_EPOCH" -gt "$PREVIOUS_EPOCH" ]; then
+				VERSION_STATUS=current
+				return 0
+			fi
+			;;
+	esac
+	VERSION_STATUS=update
 }
 
 require_update() {
@@ -235,7 +282,7 @@ curl_fetch() {
 		--proto '=https' --proto-redir '=https' --tlsv1.2 \
 		--connect-timeout 15 --max-time "$timeout" --max-redirs 5 \
 		--max-filesize "$limit" --speed-limit 1024 --speed-time 45 \
-		--user-agent 'luci-app-ykingwrt-ota/1.2.4' \
+		--user-agent 'luci-app-ykingwrt-ota/1.3.0' \
 		--header 'Accept: application/vnd.github+json' \
 		--output "$output" "$url" 2> "$WORK/curl-error.log"
 }
@@ -255,6 +302,9 @@ fetch_asset() {
 }
 
 read_release() {
+	# jshn's json_load_file() does not reset the cursor; start from scratch so a
+	# previous json_select cannot leave us inside a stale table.
+	json_init
 	json_load_file "$RELEASE" || fail '缺少有效的发布信息，请先检查更新。'
 	json_get_var TAG tag
 	json_get_var NAME name
@@ -267,6 +317,7 @@ read_release() {
 	json_get_var RELEASE_PROFILE profile
 	json_get_var SOURCE_REVISION source_revision
 	json_get_var LATEST_BUILD_TIME build_time
+	json_get_var PREVIOUS_BUILD_TIME previous_build_time
 	[ -n "$LATEST_BUILD_TIME" ] || LATEST_BUILD_TIME=$(build_time "$TAG")
 	[ -n "$LATEST_BUILD_TIME" ] || LATEST_BUILD_TIME=$(build_time "$NAME")
 	[ "$RELEASE_PROFILE" = "$PROFILE" ] || fail '固件机型不匹配，请重新检查更新。'
@@ -278,12 +329,30 @@ read_release() {
 	fi
 }
 
+
+prepare_release_list() {
+	local first
+	# The releases endpoint answers with a bare array; jshn can only select named
+	# objects, so wrap it before parsing.
+	first=$(dd if="$WORK/github.json" bs=1 count=1 2>/dev/null)
+	[ "$first" = '[' ] || return 1
+	{
+		printf '{"releases":'
+		cat "$WORK/github.json"
+		printf '}'
+	} > "$RELEASE_LIST_BODY" || return 1
+	mv -f "$RELEASE_LIST_BODY" "$RELEASE_LIST"
+}
+
 check_release() {
-	local keys key draft prerelease filename url size digest matches=0
+	local keys key akeys akey draft prerelease filename url size digest matches=0
 	local sums_url='' sums_hash='' sum_count=0 sum_name sum_extra release_rev
+	local found=0 candidate='' candidate_time='' fallback_time=''
+	local asset_name='' asset_url='' asset_size='' asset_sha='' asset_sums=''
+	local seen_time
 	load_board
-	write_state checking '正在读取 GitHub 最新正式版…'
-	if ! fetch "https://api.github.com/repos/$REPOSITORY/releases/latest" "$WORK/github.json" 2097152 45; then
+	write_state checking '正在读取 GitHub 发布列表…'
+	if ! fetch "https://api.github.com/repos/$REPOSITORY/releases?per_page=$RELEASE_PAGE_SIZE" "$WORK/github.json" 4194304 60; then
 		if [ -s "$RELEASE" ] && [ -s "$IMAGE_META" ]; then
 			read_release
 			compare_versions
@@ -296,38 +365,85 @@ check_release() {
 		fi
 		fail '无法获取 GitHub Release，请检查联网、TLS 时间或 API 限流后重试。'
 	fi
-	json_load_file "$WORK/github.json" || fail 'GitHub 返回了无效的 JSON。'
+	prepare_release_list || fail 'GitHub 返回了无效的 JSON。'
+	json_init
+	json_load_file "$RELEASE_LIST" || fail 'GitHub 返回了无效的 JSON。'
+	json_select releases || fail 'GitHub 返回了无效的 JSON。'
+	json_get_keys keys
+	for key in $keys; do
+		json_select "$key" || continue
+		TAG='' NAME='' NOTES='' PUBLISHED='' draft='' prerelease=''
+		json_get_var TAG tag_name
+		json_get_var NAME name
+		json_get_var NOTES body
+		json_get_var PUBLISHED published_at
+		json_get_var draft draft
+		json_get_var prerelease prerelease
+		if [ -z "$TAG" ] || [ "$draft" != 0 ] || [ "$prerelease" != 0 ]; then
+			json_select ..
+			continue
+		fi
+		seen_time=$(build_time "$TAG")
+		[ -n "$seen_time" ] || seen_time=$(build_time "$NAME")
+		matches=0 asset_name='' asset_url='' asset_size='' asset_sha='' asset_sums=''
+		if json_select assets; then
+			json_get_keys akeys
+			for akey in $akeys; do
+				json_select "$akey" || continue
+				filename='' url='' size='' digest=''
+				json_get_var filename name
+				json_get_var url browser_download_url
+				json_get_var size size
+				json_get_var digest digest
+				json_select ..
+				case "$filename" in
+					*qualcommax-ipq60xx-"$PROFILE"-squashfs-sysupgrade*.bin)
+						valid_asset_url "$url" || fail 'GitHub 固件附件地址无效。'
+						asset_name=$filename asset_url=$url asset_size=$size
+						asset_sha=${digest#sha256:}
+						matches=$((matches + 1))
+						;;
+					sha256sums)
+						valid_asset_url "$url" && asset_sums=$url
+						;;
+				esac
+			done
+			json_select ..
+		fi
+		json_select ..
+		if [ "$found" = 0 ]; then
+			# Newest release that ships exactly one image for this board wins.
+			if [ "$matches" = 1 ]; then
+				found=1 candidate=$key
+				candidate_time=$seen_time
+				ASSET_NAME=$asset_name ASSET_URL=$asset_url ASSET_SIZE=$asset_size
+				SHA256=$asset_sha
+				sums_url=$asset_sums
+			elif [ "$matches" -gt 1 ]; then
+				fail '最新版本中未找到唯一匹配本机的 sysupgrade.bin，请查看 Release 附件。'
+			fi
+		elif [ "$matches" = 1 ]; then
+			# Only another release that ships this board's image bounds the
+			# build: anything newer than it already includes the candidate.
+			# Stop here even when its stamp is unparsable, so a missing
+			# timestamp cannot silently weaken the boundary.
+			[ -n "$seen_time" ] && fallback_time=$seen_time
+			break
+		fi
+	done
+	json_select ..
+	[ "$found" = 1 ] || fail '发布列表中没有匹配本机的 sysupgrade.bin，请查看 Release 附件。'
+	# Re-read the chosen release for its own metadata.
+	json_select releases
+	json_select "$candidate" || fail 'GitHub 返回了无效的 JSON。'
 	json_get_var TAG tag_name
 	json_get_var NAME name
 	json_get_var NOTES body
 	json_get_var PUBLISHED published_at
-	json_get_var draft draft
-	json_get_var prerelease prerelease
-	if [ -z "$TAG" ] || [ "$draft" != 0 ] || [ "$prerelease" != 0 ]; then
-		fail '没有可用的正式版固件。'
-	fi
-	json_select assets || fail '此版本没有固件附件。'
-	json_get_keys keys
-	for key in $keys; do
-		json_select "$key"
-		json_get_var filename name
-		json_get_var url browser_download_url
-		json_get_var size size
-		json_get_var digest digest
-		case "$filename" in
-			*qualcommax-ipq60xx-"$PROFILE"-squashfs-sysupgrade*.bin)
-				valid_asset_url "$url" || fail 'GitHub 固件附件地址无效。'
-				ASSET_NAME=$filename ASSET_URL=$url ASSET_SIZE=$size
-				SHA256=${digest#sha256:}
-				matches=$((matches + 1))
-				;;
-			sha256sums)
-				valid_asset_url "$url" && sums_url=$url
-				;;
-		esac
-		json_select ..
-	done
-	[ "$matches" = 1 ] || fail '最新版本中未找到唯一匹配本机的 sysupgrade.bin，请查看 Release 附件。'
+	json_select ..
+	json_select ..
+	LATEST_BUILD_TIME=$candidate_time
+	PREVIOUS_BUILD_TIME=$fallback_time
 	if ! valid_hash "$SHA256"; then
 		[ -n "$sums_url" ] || fail 'Release 没有附件 SHA256 或 sha256sums，无法安全升级。'
 		fetch_asset "$sums_url" "$WORK/sha256sums" 262144 45 || fail '无法下载 SHA256 校验文件。'
@@ -345,16 +461,21 @@ check_release() {
 	if [ "$ASSET_SIZE" -le 1048576 ] || [ "$ASSET_SIZE" -gt 268435456 ]; then
 		fail '固件大小超出允许范围。'
 	fi
-	case "$ASSET_NAME" in
-		ykingwrt-*-qualcommax-*)
-			release_rev=${ASSET_NAME#ykingwrt-}
-			SOURCE_REVISION=${release_rev%%-qualcommax-*}
+	SOURCE_REVISION=''
+	# KangWrt asset names carry no revision; the release body records the
+	# upstream commit as "hash: <sha>".
+	case "$NOTES" in
+		*hash:*)
+			release_rev=${NOTES##*hash:}
+			# The body writes "hash: <sha>"; drop the separator and any
+			# leading blanks before trimming the trailing markup.
+			release_rev=${release_rev#"${release_rev%%[0-9a-f]*}"}
+			release_rev=${release_rev%%[!0-9a-f]*}
+			if [ "${#release_rev}" = 40 ]; then
+				SOURCE_REVISION=$release_rev
+			fi
 			;;
-		*) SOURCE_REVISION='' ;;
 	esac
-	LATEST_BUILD_TIME=$(build_time "$TAG")
-	[ -n "$LATEST_BUILD_TIME" ] || LATEST_BUILD_TIME=$(build_time "$NAME")
-	[ -n "$LATEST_BUILD_TIME" ] || LATEST_BUILD_TIME=$(build_time "$NOTES")
 	json_init
 	json_add_string repository "$REPOSITORY"
 	json_add_string tag "$TAG"
@@ -368,6 +489,7 @@ check_release() {
 	json_add_string sha256 "$SHA256"
 	json_add_string source_revision "$SOURCE_REVISION"
 	json_add_string build_time "$LATEST_BUILD_TIME"
+	json_add_string previous_build_time "$PREVIOUS_BUILD_TIME"
 	if ! json_dump > "$RELEASE.new" || ! mv -f "$RELEASE.new" "$RELEASE"; then
 		fail '无法保存发布信息。'
 	fi
@@ -515,6 +637,7 @@ status() {
 			json_get_var source source_revision
 			json_get_var profile profile
 			json_get_var LATEST_BUILD_TIME build_time
+			json_get_var PREVIOUS_BUILD_TIME previous_build_time
 		}
 	fi
 	if [ -f "$IMAGE" ] && [ ! -L "$IMAGE" ]; then
@@ -636,7 +759,9 @@ case "$1" in
 		;;
 	clean)
 		acquire_lock
-		rm -f "$IMAGE" "$IMAGE.part" "$IMAGE_META" "$RELEASE" "$WORK/github.json" "$WORK/sha256sums"
+		rm -f "$IMAGE" "$IMAGE.part" "$IMAGE_META" "$RELEASE" \
+			"$WORK/github.json" "$WORK/releases.json" "$WORK/releases-body.json" \
+			"$WORK/sha256sums" "$WORK/curl-error.log"
 		write_state idle '缓存已清理，可以重新检查更新。'
 		release_lock
 		status

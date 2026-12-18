@@ -10,7 +10,7 @@ import tempfile
 
 
 NAME = "luci-app-ykingwrt-ota"
-VERSION = "1.2.4-r1"
+VERSION = "1.3.0-r1"
 DEPENDENCIES = "luci-base rpcd-mod-file curl ca-bundle jshn"
 
 
@@ -28,7 +28,7 @@ def main():
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="ykingwrt-ota-apk-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="kangwrt-ota-apk-") as temporary:
         temporary = Path(temporary)
         root = temporary / "root"
         shutil.copytree(source / "root", root)
@@ -59,9 +59,9 @@ def main():
                 "--info", f"name:{NAME}",
                 "--info", f"version:{VERSION}",
                 "--info", "arch:noarch",
-                "--info", "description:YkingWrt GitHub Release OTA updater for JDCloud Athena and Arthur",
+                "--info", "description:KangWrt GitHub Release OTA updater for JDCloud Athena and Arthur",
                 "--info", "license:MIT",
-                "--info", "url:https://github.com/1823774778/YkingWrt",
+                "--info", "url:https://github.com/1823774778/KangWrt",
                 "--info", f"depends:{DEPENDENCIES}",
                 "--info", "tags:openwrt:section=luci",
                 "--script", f"post-install:{post_install}",

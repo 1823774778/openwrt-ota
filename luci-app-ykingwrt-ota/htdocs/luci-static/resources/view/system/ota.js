@@ -428,7 +428,7 @@ return view.extend({
       ui.showModal('正在升级', [
         E('p', { class: 'spinning' }, '固件正在刷写，请勿断电。设备重启后将尝试重新连接。'),
       ]);
-      ui.awaitReconnect(window.location.host, '10.10.10.1', 'ykingwrt.lan');
+      ui.awaitReconnect(window.location.host, '192.168.10.1', 'kangwrt.lan');
     }
   },
 
